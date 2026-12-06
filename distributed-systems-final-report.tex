@@ -4,26 +4,19 @@
 \usepackage{url}
 \usepackage{natbib}
 \usepackage{graphicx}
+\usepackage[section]{placeins}
 \usepackage{cleveref} % this must be the last package to be loaded
 
 \newcommand{\emailaddr}[1]{\href{mailto:#1}{\texttt{#1}}}
 
 \title{\LARGE
-    Final Report Template\\
-    (replace with your project name)
+    Event-Driven Food Delivery Platform\\
+    with Choreography-Based Saga
 }
-\subtitle{Final Report for the Distributed Systems Course [Your academic year here]}
-
-% Consider watching:
-% https://www.youtube.com/watch?v=ihxSUsJB_14
-% https://www.youtube.com/watch?v=XTFWaV55uDo
+\subtitle{Final Report for the Distributed Systems Course [2025/2026]}
 
 \author{
-    Author 1 \\ \emailaddr{author1@email.it}
-    \and
-    Author 2 \\ \emailaddr{author2@gmail.com}
-    \and
-    Author 3 \\ \emailaddr{author3@unibo.it}
+    Alessandro Petreti \\ \emailaddr{alessandro.petreti@studio.unibo.it}
 }
 
 \date{\today}
@@ -33,558 +26,460 @@
 \maketitle
 
 \begin{abstract}
-    Up to $\sim$2000 characters briefly describing the project.
+    Food delivery platforms have to coordinate several independent activities, such as order ingestion, payment authorization, and rider assignment, without sacrificing responsiveness. In a microservices setup, using traditional distributed ACID transactions across separate databases introduces tight coupling and slows down the system under load.
+
+    This report describes the design, implementation, and testing of a distributed food delivery backend based on an Event-Driven Architecture and the Choreography-based Saga pattern. The application is split into three Spring Boot microservices (\texttt{order-service}, \texttt{payment-service}, and \texttt{delivery-service}). Following the Database-per-Service approach, each service manages its own PostgreSQL database and communicates asynchronously through a RabbitMQ broker.
+
+    When domain errors occur, such as insufficient funds or unavailable riders, the system reaches eventual consistency by aborting the workflow or running compensating transactions to refund the customer. Duplicate message deliveries are handled through database-level idempotency checks, while Micrometer and Zipkin provide distributed tracing across all services. The whole stack runs via Docker Compose and is verified with JUnit/Mockito unit tests and an automated Postman suite.
 \end{abstract}
 
-\section*{Disclaimer (if needed)}
+\section*{Disclaimer}
 
-During the preparation of this work, the author(s) used [NAME TOOL / SERVICE] to [REASON].
+During the preparation of this work, the author used generative AI tools to assist with boilerplate code scaffolding, test setup, and language editing of the final report.
 
-After using this tool/service, 
-the author(s) reviewed and edited the content as needed 
-and take(s) full responsibility for the content of the final report/artifact.
-
-\section*{Quick \LaTeX{} suggestions}
-
-If you need to cite a reference, you can use the \texttt{cite} command, 
-like providing the BibTex key of some entry in the \texttt{references.bib} file, 
-e.g.: \cite{adams1995hitchhiker}.
-
-You can find pre-coocked BibTex entries for most Computer Science papers on \href{https://dblp.uni-trier.de/}{DBLP}.
-
-If you need to include an image,
-let \LaTeX{} decide where to put it by using the \texttt{figure} environment,
-with a \texttt{includegraphics} command inside it.
-%
-If your need to reference a figure,
-use the \texttt{label} command to assign a label to the figure,
-and then use the \texttt{cref} command to reference it.
-%
-Put figures in the \texttt{figures} folder.
-%
-A complete example is shown in \cref{fig:universe}.
-
-\begin{figure}
-    \centering
-    \includegraphics[width=0.5\textwidth]{figures/universe.jpg}
-    \caption{This is an example image}
-    \label{fig:universe}
-\end{figure}
-
-Do \textbf{not} put any placement constraint on figures,
-such as \texttt{[h]} or \texttt{[h!]}.
-%
-Same considerations apply for other floating elements 
-(e.g. tables, algorithms, listings, etc.).
-
-Do \textbf{not} use the \texttt{\textbackslash\textbackslash} or \texttt{\textbackslash newline} commands to break lines.
-
-Just leave an empty line between two paragraphs to start a new one.
-%
-The new line will be automatically indented.
-%
-This is intended: it is the \LaTeX{} way to separate capoverses.
+After using this tool/service,
+the author reviewed and edited the content as needed
+and takes full responsibility for the content of the final report/artifact.
 
 \section{Concept}\label{concept}
 
-Here you should explain:
+The project is a distributed backend made of cooperating web services that manage the lifecycle of a food delivery order. Instead of providing a graphical frontend, the system exposes a REST API through \texttt{order-service}, which acts as the entry point for external clients such as mobile apps, web interfaces, or automated test scripts.
+
+\subsection{Use Case Description}
+
+The application models the backend workflow of a food order from creation to confirmation or cancellation:
 
 \begin{itemize}
-  \item The type of product developed with that project, for example (non-exhaustive):
-  %
-  \begin{itemize}
-    \item Application (with GUI, be it mobile, web, or desktop)
-    \item Command-line application (CLI could be used by humans or scripts)
-    \item Library
-    \item Web-service(s)
-  \end{itemize}
+    \item \textbf{System functionality:} A user submits an order with their name, the chosen item, and the price. The backend asynchronously checks the payment, assigns a delivery rider, and updates the order status. If one of these steps fails, earlier actions are rolled back so that a customer is never charged for an order that cannot be delivered.
+    \item \textbf{Users and interaction:} Customers and test runners interact with the platform over HTTP via REST endpoints. Users send requests from a browser or mobile device and poll the order endpoint to check its progress. Traffic is typically irregular, with spikes around lunch and dinner times.
+    \item \textbf{Roles:} The domain involves three logical actors: the \emph{Customer} (places orders and checks their status), the \emph{Payment Processor} (authorizes charges and issues refunds), and the \emph{Logistics Dispatcher} (assigns riders to orders).
+    \item \textbf{Data persistence:} The system stores orders, payment records, delivery assignments, and the IDs of already processed messages. Data is split across three separate relational databases, one per service.
+\end{itemize}
 
-  \item Use case description:
-  %
-  \begin{itemize}
-    \item \emph{what} is the software doing?
-    \item \emph{where} are the users?
-    \item \emph{when} and \emph{how frequently} do they interact with the system?
-    \item \emph{how} do they \emph{interact} with the system? which \emph{devices} are they using?
-    \item does the system need to \emph{store} user's \textbf{data}? \emph{which}? \emph{where}?
-    \item most likely, there will be \emph{multiple} \textbf{roles}
-  \end{itemize}
+\subsection{Need for Distribution}
 
-  \item Why is distribution needed?
-  %
-  \begin{itemize}
-    \item geographically distributed environments?
-    \item computation speedup?
-    \item resource sharing?
-    \item fault tolerance?
-    \item other reasons?
-  \end{itemize}
-  %
-  In any case, please elaborate.
+Splitting the backend into distributed services addresses three practical needs:
+
+\begin{itemize}
+    \item \textbf{Fault isolation:} Slowdowns or temporary failures in rider dispatching should not stop users from placing new orders. Asynchronous messaging keeps problems isolated to the affected service.
+    \item \textbf{Independent scaling:} Order creation, payment checks, and delivery tracking have different workloads. Running them as separate services makes it possible to scale only the components under heavy load.
+    \item \textbf{Service autonomy:} Each domain owns its schema and business rules, avoiding shared database tables and deployment bottlenecks.
 \end{itemize}
 
 \section{Requirements Elicitation and Analysis}\label{requirements}
+\subsection{Functional Requirements}
+
+\begin{description}
+    \item[FR1 -- Order Creation:] Clients must be able to create a new order by providing customer name, item, and amount, receiving back a unique order ID and an initial \texttt{PENDING} status.
+    \item[] \emph{Acceptance Criterion:} Sending a valid \texttt{POST /orders} request returns HTTP 200 OK with a generated UUID and \texttt{status: "PENDING"}.
+
+    \item[FR2 -- Order Status Retrieval:] Clients must be able to check the current state of an order using its identifier.
+    \item[] \emph{Acceptance Criterion:} Sending \texttt{GET /orders/\{id\}} returns HTTP 200 OK with the current status (\texttt{PENDING}, \texttt{CONFIRMED}, or \texttt{CANCELLED}), or HTTP 404 Not Found if the ID is unknown.
+
+    \item[FR3 -- Payment Validation:] When an order is created, the payment service checks whether the amount is within a 50.00 EUR limit, authorizing or rejecting the transaction accordingly.
+    \item[] \emph{Acceptance Criterion:} Orders with $\text{amount} \le 50.00\text{ EUR}$ set the payment status to \texttt{SUCCESS}; orders above 50.00 EUR set it to \texttt{FAILED} and move the order to \texttt{CANCELLED}.
+
+    \item[FR4 -- Rider Dispatching:] Once a payment succeeds, the delivery service attempts to assign a rider to the order.
+    \item[] \emph{Acceptance Criterion:} Normal orders get an assigned rider (\texttt{ASSIGNED}) and move the order to \texttt{CONFIRMED}. Orders placed with the simulated \texttt{NoRider} customer profile fail assignment (\texttt{FAILED}).
+
+    \item[FR5 -- Compensating Refund:] If rider assignment fails after the payment has already been approved, the customer must be refunded and the order cancelled.
+    \item[] \emph{Acceptance Criterion:} After a delivery failure, the payment status changes to \texttt{REFUNDED} and the order status becomes \texttt{CANCELLED}.
+\end{description}
+
+\subsection{Non-Functional Requirements}
+
+\begin{description}
+    \item[NFR1 -- Eventual Consistency:] Order, payment, and delivery records must converge to a consistent final state across all databases without using distributed two-phase commit locks.
+    \item[] \emph{Acceptance Criterion:} Within $2\,\text{seconds}$ of placing an order, querying the API and checking service logs shows aligned final states across all three services.
+
+    \item[NFR2 -- Message Idempotency:] Receiving the same domain event multiple times must not produce duplicate records, double charges, or multiple refunds.
+    \item[] \emph{Acceptance Criterion:} Re-sending an already processed event ID causes the consumer to ignore the message with no side effects.
+
+    \item[NFR3 -- End-to-End Observability:] Every order flow crossing multiple services must be traceable through a single correlation ID.
+    \item[] \emph{Acceptance Criterion:} The tracing UI displays a single trace tree connecting the initial HTTP request and all subsequent AMQP messages under the same \texttt{traceId}.
+\end{description}
+
+\subsection{Implementation Requirements}
+
+\begin{description}
+    \item[IR1 -- Technology Stack:] The services must be written in Java with Spring Boot, using RabbitMQ for AMQP messaging and PostgreSQL for persistence, given their solid support for event-driven microservices and distributed tracing.
+    \item[IR2 -- Containerized Deployment:] All services, databases, and brokers must be packaged as Docker containers and managed with Docker Compose so the system can be started consistently on any machine.
+\end{description}
+
+\subsection{Relevant Distributed System Features}\label{ds-features}
+
+The relevance of standard distributed system properties for this project can be summarized as follows:
 
 \begin{itemize}
-  \item The requirements must explain \textbf{what} (not how) the software
-  being produced should do.
-  %
-  \begin{itemize}
-    \item you should not focus on the particular problems, but exclusively on
-    what you want the application to do.
-  \end{itemize}
-
-  \item Requirements must be clearly identified, and possibly numbered
-
-  \item Requirements are divided into:
-  %
-  \begin{itemize}
-    \item \textbf{Functional}: some functionality the software should provide to the user
-
-    \item \textbf{Non-functional}: requirements that do not directly concern behavioural aspects, such as consistency, availability, etc.
-
-    \item \textbf{Implementation}: constrain the entire phase of system realization, 
-    for instance by requiring the use of a specific programming language and/or a specific software tool
-    %
-    \begin{itemize}
-      \item these constraints should be adequately justified by political / economic / administrative reasons\ldots{}
-      \item \ldots{} otherwise, implementation choices should emerge \emph{as  a consequence of} design
-    \end{itemize}
-  \end{itemize}
-
-  \item If there are domain-specific terms, these should be explained in a glossary
-  
-  \item Each requirement must have its own \textbf{acceptance criterion}
-  %
-  \begin{itemize}
-    \item these will be important for the validation phase
-  \end{itemize}
-\end{itemize}
-
-\subsection{Relevant Distributed System Features}
-\label{ds-features}
-
-Motivate which distributed system features are relevant for your project, and which are not.
-%
-\begin{itemize}
-  \item transparency
-  \begin{itemize}
-    \item does your system need to hide distribution details from users or developers?
-    \item is it important that failures, location, or replication are invisible?
-  \end{itemize}
-
-  \item fault tolerance, dependability -- availability, reliability, integrity, maintainability, safety
-  \begin{itemize}
-    \item what happens if a component fails? is uninterrupted service required?
-    \item is data loss or corruption unacceptable?
-    \item how quickly must the system recover from faults?
-  \end{itemize}
-
-  \item scalability
-  \begin{itemize}
-    \item will the system need to handle increasing numbers of users, requests, or data?
-    \item is it expected to grow over time?
-  \end{itemize}
-
-  \item security, trust
-  \begin{itemize}
-    \item is sensitive data being processed or stored?
-    \item are there multiple user roles with different permissions?
-    \item is authentication or authorization required?
-  \end{itemize}
-
-  \item resource sharing
-  \begin{itemize}
-    \item do multiple users or components need access to shared resources?
-    \item is coordination or synchronization needed?
-  \end{itemize}
-
-  \item openness, interoperability, heterogeneity of components
-  \begin{itemize}
-    \item Will your system interact with external systems or use components built with different technologies?
-    \item Is standardization or compatibility important?
-  \end{itemize}
-
-  \item evolvability, maintainability
-  \begin{itemize}
-    \item Will the system need to be updated or extended after deployment?
-    \item Is long-term maintenance a concern?
-  \end{itemize}
-
-  \item performance, concurrency, computation / communication efficiency, bandwidth
-  \begin{itemize}
-    \item Are there strict requirements on response time or throughput?
-    \item Will many operations happen in parallel?
-    \item Is network usage a concern?
-  \end{itemize}
-
-  \item economy, costs  
-  \begin{itemize}
-    \item Are there budget constraints for development, deployment, or operation?
-    \item Is minimizing resource usage important?
-  \end{itemize}
+    \item \textbf{Transparency:} \emph{Location transparency} is provided by container DNS names and broker routing keys, so producers publish events without knowing where consumers are hosted. \emph{Failure transparency} is only partial: because processing is asynchronous, clients temporarily see a \texttt{PENDING} status before the order settles.
+    \item \textbf{Fault Tolerance and Dependability:} Duplicate deliveries from the broker are handled by idempotent consumers, while business failures mid-workflow are recovered through Saga compensating events so data remains consistent.
+    \item \textbf{Scalability:} Since the microservices do not store session state in RAM, multiple replicas can be started behind a load balancer or attached as competing consumers on the same broker queues.
+    \item \textbf{Openness and Interoperability:} Using standard HTTP/REST, AMQP 0-9-1, and JSON payloads keeps the services loosely coupled and easy to integrate with external clients or services written in other languages.
+    \item \textbf{Evolvability and Maintainability:} Keeping databases separate per service avoids schema coupling, allowing each module to be modified and deployed on its own.
+    \item \textbf{Performance and Concurrency:} Publishing events asynchronously lets the order endpoint reply immediately without waiting for payment and delivery steps to finish.
+    \item \textbf{Security and Trust:} Authentication and TLS are left out of this prototype because all containers run inside an isolated private network (see \cref{security} and \cref{future-works}).
+    \item \textbf{Resource Sharing and Economy:} Services share no mutable state in memory or database tables; they only share underlying infrastructure resources using lightweight Alpine container images.
 \end{itemize}
 
 \section{Design}\label{design}
 
-This chapter explains the strategies used to meet the requirements identified in the analysis. 
-%
-Ideally, the design should be the same, regardless of the technological choices made during the implementation phase.
-
-\begin{quote}
-You can re-arrange the sections as you prefer, but all the sections must be present in the end
-\end{quote}
-
-\noindent
-\textbf{Important:} try to motivate your design choices in relation to the requirements and features identified 
-in \cref{requirements} and \cref{ds-features}.
+This chapter explains the architectural choices made to satisfy the requirements in \cref{requirements} and the system properties in \cref{ds-features}, keeping the description independent of specific vendor technologies.
 
 \subsection{Architecture}\label{architecture}
 
-\begin{itemize}
-  \item Which architectural style?
-  %
-  \begin{itemize}
-    \item why?
-  \end{itemize}
-\end{itemize}
+The system uses an \textbf{Event-Driven Microservices Architecture} structured around the \textbf{Choreography-Based Saga} pattern.
+
+Relying on a monolith or distributed Two-Phase Commit (2PC) protocols forces services to hold locks across the network, which hurts availability and creates tight coupling. By splitting the application into three independent services (\emph{Order Service}, \emph{Payment Service}, and \emph{Delivery Service}) that exchange asynchronous events, each node can commit local ACID transactions on its own while the overall system reaches eventual consistency (\textbf{NFR1}).
+
+Choreography was chosen instead of a central orchestrator to avoid a single point of failure: each service simply listens for the events it cares about and emits new events when its local state changes.
 
 \subsection{Infrastructure}\label{infrastructure}
 
+At runtime, the system consists of six logical nodes:
+
 \begin{itemize}
-  \item are there \emph{infrastructural components} that need to be introduced? \emph{how many}?
-  %
-  \begin{itemize}
-    \item e.g.~\emph{clients}, \emph{servers}, \emph{load balancers},
-    \emph{caches}, \emph{databases}, \emph{message brokers},
-    \emph{queues}, \emph{workers}, \emph{proxies}, \emph{firewalls},
-    \emph{CDNs}, \emph{etc.}
-  \end{itemize}
-
-  \item how do components \emph{distribute} over the network? \emph{where}?
-  %
-  \begin{itemize}
-    \item e.g.~do servers / brokers / databases / etc. sit on the same
-    machine? on the same network? on the same datacenter? on the same
-    continent?
-  \end{itemize}
-
-  \item how do components \emph{find} each other?
-  %
-  \begin{itemize}
-    \item how to \emph{name} components?
-    \item e.g.~DNS, \emph{service discovery}, \emph{load balancing},
-    \emph{etc.}
-  \end{itemize}
+    \item \textbf{Three Domain Service Nodes:} Responsible for order management, payment processing, and rider dispatching.
+    \item \textbf{Message Broker:} An asynchronous messaging middleware that routes domain events between services.
+    \item \textbf{Persistence Engine:} Three isolated relational database instances enforcing the Database-per-Service model.
+    \item \textbf{Tracing Collector:} A central observability service that gathers and displays execution spans across nodes.
 \end{itemize}
 
-\begin{quote}
-Component diagrams are welcome here
-\end{quote}
+All nodes communicate inside a private virtual network. Service discovery relies on internal DNS resolution, allowing components to find each other by logical service name without hardcoding IP addresses. \Cref{fig:architecture} shows the overall topology.
 
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=0.85\textwidth]{figures/architecture_diagram.png}
+    \caption{Component and infrastructure diagram showing service boundaries, isolated databases, and topic-based event routing.}
+    \label{fig:architecture}
+\end{figure}
+\FloatBarrier
 \subsection{Modelling}\label{modelling}
 
+Each bounded context owns its persistent entities:
+
 \begin{itemize}
-  \item which \textbf{domain entities} are there?
-  %
-  \begin{itemize}
-    \item e.g.~\emph{users}, \emph{products}, \emph{orders}, \emph{etc.}
-  \end{itemize}
-  
-  \item how do \emph{domain entities} \textbf{map to} \emph{infrastructural components}?
-  %
-  \begin{itemize}
-    \item e.g.~state of a video game on central server, while inputs/representations on clients
-    \item e.g.~where to store messages in an IM app? for how long?
-  \end{itemize}
-
-  \item which \textbf{domain events} are there?
-  %
-  \begin{itemize}
-    \item e.g.~\emph{user registered}, \emph{product added to cart}, \emph{order placed}, \emph{etc.}
-  \end{itemize}
-  
-  \item which sorts of \textbf{messages} are exchanged?
-  %
-  \begin{itemize}
-    \item e.g.~\emph{commands}, \emph{events}, \emph{queries}, \emph{etc.}
-  \end{itemize}
-
-  \item what information does the \textbf{state} of the system comprehend
-  %
-  \begin{itemize}
-    \item e.g.~\emph{users' data}, \emph{products' data}, \emph{orders' data}, \emph{etc.}
-  \end{itemize}
+    \item \textbf{Order Context:} Stores the \emph{Order} entity, including a unique identifier, customer name, item, amount, and status (\texttt{PENDING}, \texttt{CONFIRMED}, or \texttt{CANCELLED}).
+    \item \textbf{Payment Context:} Stores the \emph{Payment} entity (order ID, customer name, amount, status in \{\texttt{SUCCESS}, \texttt{FAILED}, \texttt{REFUNDED}\}, and failure reason) plus a \emph{ProcessedMessage} record for deduplication.
+    \item \textbf{Delivery Context:} Stores the \emph{Delivery} entity (order ID, customer name, rider name, assignment flag, and status in \{\texttt{ASSIGNED}, \texttt{FAILED}\}) along with its own deduplication table.
 \end{itemize}
 
-\begin{quote}
-Class diagram are welcome here
-\end{quote}
+Components exchange synchronous request/response DTOs on the public API and immutable asynchronous \textbf{Domain Events} on the broker:
 
+\begin{itemize}
+    \item \texttt{OrderCreatedEvent}: Published right after a new order is saved as \texttt{PENDING}.
+    \item \texttt{PaymentProcessedEvent}: Published after a payment is authorized, rejected, or refunded.
+    \item \texttt{DeliveryProcessedEvent}: Published when a rider is assigned or when dispatch fails; it carries the order amount so downstream refunds can be processed without extra queries.
+\end{itemize}
+
+\Cref{fig:class_diagram} illustrates the domain entities, deduplication records, and events across the three contexts.
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=0.95\textwidth]{figures/class_diagram.png}
+    \caption{Class diagram depicting persistent domain entities, bounded contexts, and asynchronous domain events.}
+    \label{fig:class_diagram}
+\end{figure}
+
+\FloatBarrier
 \subsection{Interaction}\label{interaction}
 
-\begin{itemize}
-  \item how do components \emph{communicate}? \emph{when}? \emph{what}?
-  \item \emph{which} \textbf{interaction patterns} do they enact?
-\end{itemize}
+Two interaction styles are used across the platform:
 
-\begin{quote}
-Sequence diagrams are welcome here
-\end{quote}
+\begin{enumerate}
+    \item \textbf{Synchronous Request-Response:} External clients call the \emph{Order Service} over a synchronous API to submit orders and read their state. The service replies as soon as the initial record is saved and the creation event is published.
+    \item \textbf{Asynchronous Publish-Subscribe (Topic Routing):} Internal services talk exclusively through the message broker using topic routing. Producers attach semantic routing keys (\texttt{order.created}, \texttt{payment.successful}, \texttt{payment.failed}, \texttt{payment.refunded}, \texttt{delivery.assigned}, \texttt{delivery.failed}), and consumers bind durable queues to the keys they need.
+\end{enumerate}
 
+\Cref{fig:seq-happy} and \cref{fig:seq-rollback} show the message sequences for the nominal flow and the rollback flow with refund.
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=0.85\textwidth]{figures/sequence_happy_path.png}
+    \caption{Sequence diagram of the nominal Saga execution flow (happy path).}
+    \label{fig:seq-happy}
+\end{figure}
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=0.85\textwidth]{figures/sequence_rollback.png}
+    \caption{Sequence diagram of the Saga failure branch with compensating payment refund.}
+    \label{fig:seq-rollback}
+\end{figure}
+
+\FloatBarrier
 \subsection{Behaviour}\label{behaviour}
 
-\begin{itemize}
-  \item how does \emph{each} component \textbf{behave} individually (e.g.~in \emph{response} to \emph{events} or messages)?
-  \begin{itemize}
-    \item some components may be \emph{stateful}, others \emph{stateless}
-  \end{itemize}
+All three services persist their domain state in a database while keeping no conversational state in volatile memory, so a service restart does not lose ongoing workflows.
 
-  \item which components are in charge of updating the \textbf{state} of the system? \emph{when}? \emph{how}?
+\begin{itemize}
+    \item \textbf{Order Service:} Tracks the order lifecycle. It creates orders in \texttt{PENDING} state, moves them to \texttt{CONFIRMED} when \texttt{delivery.assigned} arrives, and marks them \texttt{CANCELLED} if either \texttt{payment.failed} or \texttt{delivery.failed} is received.
+    \item \textbf{Payment Service:} Listens to \texttt{order.created} and checks whether $\text{amount} \le 50.00\text{ EUR}$, saving \texttt{SUCCESS} or \texttt{FAILED} and emitting the matching event. It also listens to \texttt{delivery.failed} to run the compensating refund, updating the payment to \texttt{REFUNDED} and emitting \texttt{payment.refunded}.
+    \item \textbf{Delivery Service:} Listens to \texttt{payment.successful}. For normal customers it assigns a rider and publishes \texttt{delivery.assigned}; for the \texttt{NoRider} test profile it records a failure and publishes \texttt{delivery.failed}.
 \end{itemize}
 
-\begin{quote}
-State diagrams are welcome here
-\end{quote}
+The state transitions of an order are summarized in \cref{fig:state-machine}.
 
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=0.7\textwidth]{figures/order_state_diagram.png}
+    \caption{Finite state machine of an \emph{Order} entity across Saga transitions.}
+    \label{fig:state-machine}
+\end{figure}
+
+\FloatBarrier
 \subsection{Data and Consistency Issues}\label{data-and-consistency-issues}
 
-\begin{itemize}
-  \item Is there any data that needs to be stored?
-  %
-  \begin{itemize}
-    \item \emph{what} data? \emph{where}? \emph{why}?
-  \end{itemize}
-  
-  \item how should \emph{persistent data} be \textbf{stored}?
-  %
-  \begin{itemize}
-    \item e.g.~relations, documents, key-value, graph, etc.
-    \item why?
-  \end{itemize}
-  
-  \item Which components perform queries on the database?
-  %
-  \begin{itemize}
-    \item \emph{when}? \emph{which} queries? \emph{why}?
-    \item concurrent read? concurrent write? why?
-  \end{itemize}
-  
-  \item Is there any data that needs to be shared between components?
-  %
-  \begin{itemize}
-    \item \emph{why}? \emph{what} data?
-  \end{itemize}
-\end{itemize}
+The architecture enforces the \textbf{Database-per-Service} pattern: each service can only read and write its own schema, with no shared tables or cross-database joins.
+
+A relational model was chosen so each service can wrap its state update and deduplication insert inside a single local ACID transaction. Because each service owns separate tables, there are no concurrent writes to the same entity across different nodes. Data needed by downstream services (order ID, customer name, and amount) is copied directly into the event payloads.
 
 \subsection{Fault-Tolerance}\label{fault-tolerance}
 
+Fault tolerance relies on three mechanisms:
+
 \begin{itemize}
-  \item Is there any form of data \textbf{replication} / federation / sharing?
-  %
-  \begin{itemize}
-    \item \emph{why}? \emph{how} does it work?
-  \end{itemize}
-  
-  \item Is there any \textbf{heart-beating}, \textbf{timeout}, \textbf{retry mechanism}?
-  %
-  \begin{itemize}
-    \item \emph{why}? \emph{among} which components? \emph{how} does it work?
-  \end{itemize}
-  
-  \item Is there any form of \textbf{error handling}?
-  %
-  \begin{itemize}
-    \item \emph{what} happens when a component fails? \emph{why}? \emph{how}?
-  \end{itemize}
+    \item \textbf{Idempotent Consumers:} Since message brokers generally guarantee \emph{at-least-once} delivery, network retries or consumer restarts can deliver the same message twice. Both the \emph{Payment Service} and \emph{Delivery Service} store processed operation keys (such as \texttt{PAYMENT\_<orderID>}, \texttt{REFUND\_<orderID>}, and \texttt{DELIVERY\_<orderID>}) in a local table. Before running any logic, the consumer checks if the key already exists inside the same transaction and drops duplicates (\textbf{NFR2}).
+    \item \textbf{Compensating Transactions:} When a failure happens partway through the Saga (such as a missing rider after payment capture), the system compensates via \texttt{delivery.failed} $\rightarrow$ \texttt{payment.refunded} rather than holding distributed locks.
+    \item \textbf{Startup Readiness Checks:} Orchestration health checks ensure that microservices start only after the database and broker nodes are ready.
 \end{itemize}
 
 \subsection{Availability}\label{availability}
 
-\begin{itemize}
-  \item Is there any \textbf{caching} mechanism?
-  %
-  \begin{itemize}
-    \item \emph{where}? \emph{why}?
-  \end{itemize}
-  
-  \item Is there any form of \textbf{load balancing}?
-  %
-  \begin{itemize}
-    \item \emph{where}? \emph{why}?
-  \end{itemize}
+Because no session state is kept in RAM, service instances can be scaled horizontally behind a load balancer or as competing consumers on broker queues. Caching layers and reverse proxies were omitted in this single-host setup to keep the focus on Saga coordination.
 
-  \item In case of \textbf{network partitioning}, how does the system behave?
-  %
-  \begin{itemize}
-    \item \emph{why}? \emph{how}?
-  \end{itemize}
-\end{itemize}
+If a downstream consumer such as the \emph{Delivery Service} crashes or becomes temporarily unreachable, the \emph{Order Service} continues accepting new orders, while the broker holds undelivered messages in durable queues until the consumer comes back online.
 
 \subsection{Security}\label{security}
 
-\begin{itemize}
-  \item Is there any form of \textbf{authentication}?
-  %
-  \begin{itemize}
-    \item \emph{where}? \emph{why}?
-  \end{itemize}
-
-  \item Is there any form of \textbf{authorization}?
-  %
-  \begin{itemize}
-    \item which sort of \emph{access control}?
-    \item which sorts of users / \emph{roles}? which \emph{access rights}?
-  \end{itemize}
-
-  \item Are \textbf{cryptographic schemas} being used?
-  %
-  \begin{itemize}
-    \item e.g.~token verification,
-    \item e.g.~data encryption, etc.
-  \end{itemize}
-\end{itemize}
+Authentication, role-based access control (RBAC), and TLS encryption are not implemented in this prototype. Access control relies on network isolation inside a private virtual network: database ports and internal endpoints are hidden from the host, exposing only the order API and observability UIs. Possible security improvements are discussed in \cref{future-works}.
 
 \section{Implementation}\label{implementation}
 
-Please report here all the implementation (technology-dependent) choices you made while implementing your design.
+This chapter covers the specific technologies and libraries used to implement the design described in \cref{design}.
 
-\begin{quote}
-  If you run out of time for this project, you may consider leaving some aspect unimplemented, 
-  and simply discuss how you would have implemented them.
-  %
-  In this case, better would be to discuss unimplemented features in \cref{future-works}.
-\end{quote}
+\subsection{Protocols, Data Representation, and Persistence}\label{protocols-and-data}
 
 \begin{itemize}
-  \item which \textbf{network protocols} to use?
-  %
-  \begin{itemize}
-    \item e.g.~UDP, TCP, HTTP, WebSockets, gRPC, XMPP, AMQP, MQTT, etc.
-  \end{itemize}
-  
-  \item how should \emph{in-transit data} be \textbf{represented}?
-  %
-  \begin{itemize}
-    \item e.g.~JSON, XML, YAML, Protocol Buffers, etc.
-  \end{itemize}
-  
-  \item how should \emph{databases} be \textbf{queried}?
-  %
-  \begin{itemize}
-    \item e.g.~SQL, NoSQL, etc.
-  \end{itemize}
-  
-  \item how should components be \emph{authenticated}?
-  %
-  \begin{itemize}
-    \item e.g.~OAuth, JWT, etc.
-  \end{itemize}
-
-  \item how should components be \emph{authorized}?
-  %
-  \begin{itemize}
-    \item e.g.~RBAC, ABAC, etc.
-  \end{itemize}
+    \item \textbf{Network Protocols:} Clients talk to \texttt{order-service} over \textbf{HTTP/1.1} (TCP) via REST endpoints. Internal communication between microservices uses \textbf{AMQP 0-9-1} over persistent TCP connections managed by RabbitMQ.
+    \item \textbf{In-Transit Data Representation:} Both HTTP bodies and AMQP event payloads are encoded as \textbf{JSON}, making messages easy to inspect during debugging and straightforward to map onto immutable Java records.
+    \item \textbf{Database Querying:} Persistence is handled with \textbf{SQL} through an ORM layer. Entities map to relational tables, and queries (order lookups, payment updates, and deduplication checks) run inside Spring-managed ACID transactions.
+    \item \textbf{Authentication and Authorization:} As noted in \cref{security}, JWT/OAuth2 authentication and RBAC were omitted to keep the prototype focused on Saga execution and tracing; their addition is covered in \cref{future-works}.
 \end{itemize}
 
 \subsection{Technological details}\label{technological-details}
 
+The codebase relies on the following open-source tools:
+
 \begin{itemize}
-  \item any particular \emph{framework} / \emph{technology} being exploited goes here
+    \item \textbf{Java 21 and Spring Boot 3:} All three microservices (\texttt{order-service}, \texttt{payment-service}, and \texttt{delivery-service}) are built with Spring Boot 3, using Java 21 \texttt{record} classes for immutable DTOs and events.
+    \item \textbf{Spring AMQP and RabbitMQ 3:} Event publishing uses \texttt{RabbitTemplate}, while consumers use \texttt{@RabbitListener} methods connected to a RabbitMQ 3 broker. JSON serialization is configured via \texttt{Jackson2JsonMessageConverter}.
+    \item \textbf{Spring Data JPA and PostgreSQL 16:} Each service uses Spring Data JPA (Hibernate) connected to its own PostgreSQL 16 database (\texttt{order\_db}, \texttt{payment\_db}, and \texttt{delivery\_db}). Methods annotated with \texttt{@Transactional} ensure that domain state changes and inserts into \texttt{processed\_messages} commit together.
+    \item \textbf{Micrometer Tracing and Zipkin:} Distributed tracing is configured using Spring Boot Actuator and Micrometer Tracing with the Brave bridge. Enabling observation hooks on both \texttt{RabbitTemplate} and \texttt{SimpleRabbitListenerContainerFactory} propagates \texttt{traceId} and \texttt{spanId} headers through RabbitMQ messages and sends spans over HTTP to Zipkin.
+    \item \textbf{Apache Maven:} Used across all three modules for dependency management and packaging.
 \end{itemize}
 
 \section{Validation}\label{validation}
 
 \subsection{Automatic Testing}\label{automatic-testing}
 
-\begin{itemize}
-  \item how were individual components \textbf{\emph{unit}-test}ed?
-  
-  \item how was communication, interaction, and/or integration among components tested?
-  
-  \item how to \textbf{\emph{end-to-end}-test} the system?
-  %
-  \begin{itemize}
-    \item e.g.~production vs.~test environment
-  \end{itemize}
+\subsubsection{Component Unit Testing}
 
-  \item for each test specify:
-  %
-  \begin{itemize}
-    \item rationale of individual tests
-    \item how were the test automated
-    \item how to run them
-    \item which requirement they are testing, if any
-  \end{itemize}
+Core components were unit-tested in isolation from databases and RabbitMQ using \textbf{JUnit 5} and \textbf{Mockito}. Repositories and message templates were mocked so tests run in milliseconds and verify state changes, emitted routing keys, and boundary cases:
+
+\begin{itemize}
+    \item \textbf{\texttt{OrderControllerTest} and \texttt{OrderEventConsumerTest} (\texttt{order-service}):}
+    \begin{itemize}
+        \item \emph{Rationale:} Check synchronous order creation (\texttt{POST /orders}) and the order state transitions driven by payment and delivery events.
+        \item \emph{Requirements verified:} \textbf{FR1}, \textbf{FR2}, \textbf{FR3}, \textbf{FR4}.
+    \end{itemize}
+    \item \textbf{\texttt{PaymentConsumerTest} (\texttt{payment-service}):}
+    \begin{itemize}
+        \item \emph{Rationale:} Check the 50.00 EUR payment threshold ($\le 50.00\text{ EUR}$ emitting \texttt{payment.successful}; $> 50.00\text{ EUR}$ emitting \texttt{payment.failed}), the compensating refund on \texttt{delivery.failed} (\textbf{FR5}), and duplicate rejection via \texttt{processed\_messages} (\textbf{NFR2}).
+        \item \emph{Requirements verified:} \textbf{FR3}, \textbf{FR5}, \textbf{NFR2}.
+    \end{itemize}
+    \item \textbf{\texttt{DeliveryConsumerTest} (\texttt{delivery-service}):}
+    \begin{itemize}
+        \item \emph{Rationale:} Check normal rider assignment (\texttt{delivery.assigned}), simulated failure for \texttt{NoRider} (\texttt{delivery.failed}) carrying the original order amount, and duplicate message filtering.
+        \item \emph{Requirements verified:} \textbf{FR4}, \textbf{NFR2}.
+    \end{itemize}
 \end{itemize}
 
-\begin{quote}
-recall that \emph{deployment} \textbf{automation} is commonly used to \emph{test} the system in \emph{production-like} environment
-\end{quote}
+All unit tests can be run inside each service folder with \texttt{./mvnw test}.
 
-\begin{quote}
-recall to test corner cases (crashes, errors, etc.)
-\end{quote}
+\subsubsection{End-to-End Integration Testing}
+
+To verify the full system with real PostgreSQL databases and RabbitMQ queues, an automated \textbf{Postman Collection} (\texttt{FoodDelivery\_Tests.postman\_collection.json}) was run via the Postman Collection Runner against the active Docker Compose stack:
+
+\begin{itemize}
+    \item \textbf{Scenario 1 -- Happy Path (\textbf{FR1}, \textbf{FR2}, \textbf{FR3}, \textbf{FR4}, \textbf{NFR1}):} Sends a 12.00 EUR order for a normal user, checks the immediate HTTP 200 \texttt{PENDING} response, waits $1.5\,\text{seconds}$ for the Saga to finish, and verifies via \texttt{GET /orders/\{id\}} that the order reaches \texttt{CONFIRMED}.
+    \item \textbf{Scenario 2 -- Payment Threshold Abort (\textbf{FR3}, \textbf{NFR1}):} Sends an 80.00 EUR order above the limit and checks that the order transitions to \texttt{CANCELLED} without calling delivery.
+    \item \textbf{Scenario 3 -- Delivery Failure and Compensating Rollback (\textbf{FR4}, \textbf{FR5}, \textbf{NFR1}):} Sends a 14.00 EUR order with customer \texttt{NoRider} and verifies that the order ends up \texttt{CANCELLED} after \texttt{payment-service} issues a refund.
+\end{itemize}
 
 \subsection{Acceptance test}\label{acceptance-test}
 
+Alongside automated tests, manual checks were performed on the running Docker environment to inspect traces and broker queues visually:
+
 \begin{itemize}
-  \item did you perform any \emph{manual} testing?
-  %
-  \begin{itemize}
-    \item what did you test?
-    \item why wasn't it automatic?
-  \end{itemize}
+    \item \textbf{Distributed Trace Inspection (Zipkin UI):} After sending test orders, the Zipkin dashboard (\texttt{http://localhost:9411}) was checked to confirm that one \texttt{traceId} links the initial HTTP POST in \texttt{order-service} with all AMQP hops across \texttt{payment-service} and \texttt{delivery-service} (\textbf{NFR3}), as shown in \cref{fig:zipkin-trace}.
+    \item \textbf{Broker Topology and Queue Verification (RabbitMQ Management UI):} The RabbitMQ console (\texttt{http://localhost:15672}) was inspected to verify queue bindings on \texttt{order.exchange} and make sure no unacknowledged or dead-lettered messages remained after execution.
 \end{itemize}
 
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=1\textwidth]{figures/zipkin_trace.png}
+    \caption{Zipkin distributed trace view illustrating end-to-end propagation of a single \texttt{traceId} across \texttt{order-service}, \texttt{payment-service}, and \texttt{delivery-service}.}
+    \label{fig:zipkin-trace}
+\end{figure}
+\FloatBarrier
 \section{Deployment}\label{deployment}
 
-\begin{itemize}
-  \item should one install your software from scratch, how to do it?
-  %
-  \begin{itemize}
-    \item provide instructions
-    \item provide expected outcomes
-  \end{itemize}
+The application is packaged with Docker so it can be built and started on any machine without installing Java, Maven, PostgreSQL, or RabbitMQ locally.
 
-  \item what software should be installed on the machines to run your project? which versions?
-  
-  \item should one set environment variables or configuration files?
-  
-  \item if you're using containerization (e.g.~Docker), 
-  describe how you engineered your deployment scrips (e.g. \texttt{docker-compose.yml} files)
+\subsection{Prerequisites and Environment Configuration}
+
+Running the project requires:
+
+\begin{itemize}
+    \item \textbf{Docker Engine} (24.0 or higher)
+    \item \textbf{Docker Compose} (plugin v2.20 or higher)
+    \item \textbf{Git}
 \end{itemize}
+
+Service endpoints are passed through environment variables in Docker Compose, falling back to \texttt{localhost} when run outside containers:
+
+\begin{itemize}
+    \item \texttt{SPRING\_RABBITMQ\_HOST}: RabbitMQ hostname (\texttt{rabbitmq} in Docker).
+    \item \texttt{DB\_HOST}: PostgreSQL hostname (\texttt{postgres} in Docker).
+    \item \texttt{MANAGEMENT\_ZIPKIN\_TRACING\_ENDPOINT}: Zipkin collector URL (\url{http://zipkin:9411/api/v2/spans} in Docker).
+\end{itemize}
+
+\subsection{Containerization and Orchestration Architecture}
+
+Each microservice uses a multi-stage \texttt{Dockerfile} to keep runtime images small and speed up rebuilds:
+
+\begin{enumerate}
+    \item \textbf{Build Stage (\texttt{maven:3.9.6-eclipse-temurin-21-alpine}):} Downloads Maven dependencies first to leverage layer caching, then compiles the Spring Boot fat JAR.
+    \item \textbf{Runtime Stage (\texttt{eclipse-temurin:21-jre-alpine}):} Copies only the compiled JAR into an Alpine JRE image without Maven or source files.
+\end{enumerate}
+
+The root \texttt{docker-compose.yml} starts six containers on the \texttt{saga-net} bridge network:
+
+\begin{itemize}
+    \item \textbf{Database Initialization:} PostgreSQL mounts \texttt{./init-scripts/init.sql} into \texttt{/docker-entrypoint-initdb.d/} to create \texttt{order\_db}, \texttt{payment\_db}, and \texttt{delivery\_db} on first boot.
+    \item \textbf{Startup Ordering:} Health checks (\texttt{pg\_isready} and \texttt{rabbitmq-diagnostics check\_running}) paired with \texttt{depends\_on} (\texttt{condition: service\_healthy}) ensure the Spring Boot services start only after Postgres and RabbitMQ are ready.
+\end{itemize}
+
+\subsection{Installation and Startup Instructions}
+
+Clone the repository and start the cluster from the root folder:
+
+\begin{verbatim}
+git clone https://github.com/petretiale/food-delivery-saga-microservices
+cd food-delivery-saga-microservices
+docker compose up --build
+\end{verbatim}
+
+\textbf{Expected Outcome:} Docker builds the three service images, pulls \texttt{postgres:16-alpine}, \texttt{rabbitmq:3-management-alpine}, and \texttt{openzipkin/zipkin:latest}, initializes the databases, and starts all containers. After roughly $30$--$45\,\text{seconds}$, the logs show \texttt{Started <ServiceName>Application} and the services become reachable on \texttt{localhost} ports \texttt{8081} (Order API), \texttt{8082} (Payment), \texttt{8083} (Delivery), \texttt{9411} (Zipkin UI), and \texttt{15672} (RabbitMQ UI).
+
+To stop the containers and delete the database volumes, run:
+
+\begin{verbatim}
+docker compose down -v
+\end{verbatim}
 
 \section{User Guide}\label{user-guide}
 
+With the containers up and running (\cref{deployment}), the platform can be tested using \texttt{curl}, Postman, or the web dashboards.
+
+\subsection{Submitting and Tracking Orders via REST API}
+
+\subsubsection{1. Happy Path Execution (Confirmed Order)}
+
+To place an order within the 50.00 EUR limit with an available rider, send a \texttt{POST} request to \texttt{http://localhost:8081/orders}:
+
+\begin{verbatim}
+curl -X POST "http://localhost:8081/orders" \
+  -H "Content-Type: application/json" \
+  -d '{"customerName": "Alessandro", "item": "Pizza Margherita", "amount": 12.0}'
+\end{verbatim}
+
+\textbf{Expected Outcome:} The API immediately responds with HTTP \texttt{200 OK} and the new order in \texttt{PENDING} state:
+\begin{verbatim}
+{
+  "orderID": "<uuid>",
+  "customerName": "Alessandro",
+  "item": "Pizza Margherita",
+  "amount": 12.0,
+  "status": "PENDING"
+}
+\end{verbatim}
+
+Calling \texttt{GET http://localhost:8081/orders/<uuid>} after $1$--$2\,\text{seconds}$ returns the updated status:
+\begin{verbatim}
+{
+  "orderID": "<uuid>",
+  "customerName": "Alessandro",
+  "item": "Pizza Margherita",
+  "amount": 12.0,
+  "status": "CONFIRMED"
+}
+\end{verbatim}
+
+\subsubsection{2. Payment Rejection Flow (Insufficient Funds)}
+
+Sending an order with an amount above 50.00 EUR (e.g., \texttt{"amount": 80.0}) triggers a payment rejection. Calling \texttt{GET /orders/<uuid>} afterward returns \texttt{"status":"CANCELLED"}.
+
+\subsubsection{3. Delivery Failure and Compensating Refund}
+
+Sending an order with \texttt{"customerName": "NoRider"} and \texttt{"amount": 14.0} passes the payment check but fails rider assignment in \texttt{delivery-service}. The refund transaction runs automatically, and \texttt{GET /orders/<uuid>} returns \texttt{"status":"CANCELLED"}.
+
+\subsection{Running the Automated Postman Suite}
+
+\begin{enumerate}
+    \item Import \texttt{postman/FoodDelivery\_Tests.postman\_collection.json} into Postman.
+    \item Open the \textbf{Collection Runner} on the imported collection and set a delay of $1500\,\text{ms}$ between requests so the asynchronous events have time to settle.
+    \item Click \textbf{Run} to execute all three Saga test scenarios and check the assertion results.
+\end{enumerate}
+
+\subsection{Inspecting Traces and Broker Queues}
+
 \begin{itemize}
-  \item how to use your software?
-  %
-  \begin{itemize}
-    \item provide instructions
-    \item provide expected outcomes
-    \item provide screenshots if possible
-  \end{itemize}
+    \item \textbf{Zipkin Distributed Tracing:} Open \texttt{http://localhost:9411/zipkin/} and click \textbf{Run Query} to view request latencies and trace trees across the three services.
+    \item \textbf{RabbitMQ Management Console:} Open \texttt{http://localhost:15672} (login: \texttt{guest} / \texttt{guest}) to inspect \texttt{order.exchange}, queue bindings, and message rates.
 \end{itemize}
 
+\Cref{fig:zipkin-rollback} shows the Zipkin trace captured during the \texttt{NoRider} compensating refund flow.
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=1\textwidth]{figures/zipkin_rollback.png}
+    \caption{Zipkin distributed trace view illustrating the failure branch and compensating refund flow.}
+    \label{fig:zipkin-rollback}
+\end{figure}
+\FloatBarrier
 \section{Self-evaluation}\label{self-evaluation}
 
-\begin{itemize}
-  \item An individual section is required for each member of the group
-  \item Each member must self-evaluate their work, listing the strengths and weaknesses of the product
-  \item Each member must describe their role within the group as objectively as possible.
-\end{itemize}
+Working individually on this project, I handled all stages of development, from requirements and architectural design to coding the three Spring Boot services, configuring Docker Compose, writing automated tests, and preparing this documentation.
 
-It should be noted that each student is only responsible for their own section.
+\paragraph{Strengths}
+The main positive aspect of the project is how cleanly the three domains are decoupled through asynchronous events. Putting together a choreography-based Saga with automatic refunds, database-backed idempotency checks, and Zipkin tracing gave me a concrete way to verify eventual consistency without distributed locks. Having both Mockito unit tests and a containerized Postman suite also makes the behavior easy to reproduce and verify.
+
+\paragraph{Weaknesses}
+In a real production setting, two areas would need further work. First, services currently publish events directly after committing to PostgreSQL without using the \emph{Transactional Outbox} pattern, so a crash right between the database commit and the RabbitMQ publish could lose an event. Second, authentication, authorization, and TLS encryption were left out to keep the scope manageable.
 
 \section{Future works}\label{future-works}
 
-Discuss possible future works, improvements, extensions, optimizations, etc.
+Several improvements could bring this prototype closer to a production deployment:
 
-Also discuss here any unimplemented feature, and how you would have implemented it.
+\begin{itemize}
+    \item \textbf{Transactional Outbox Pattern:} To avoid dual-write inconsistencies between PostgreSQL and RabbitMQ, outgoing events could be saved in a local \texttt{outbox} table inside the same database transaction and forwarded to the broker by a Change Data Capture tool (such as Debezium) or a background poller.
+    \item \textbf{Dead-Letter Queues (DLQ) and Retries:} Failed or malformed messages could be handled more safely by configuring RabbitMQ Dead-Letter Exchanges (DLX) with bounded retry policies.
+    \item \textbf{API Gateway and Security Hardening:} Adding an API Gateway (e.g., Spring Cloud Gateway) at the entry point would allow centralizing rate limiting, TLS termination, and JWT/OAuth2 authentication, alongside mTLS and stricter RabbitMQ user permissions internally.
+    \item \textbf{Kubernetes Scaling:} Deploying the stack on Kubernetes with Horizontal Pod Autoscalers (HPA) tied to RabbitMQ queue depth would let \texttt{payment-service} and \texttt{delivery-service} scale out automatically during traffic peaks.
+\end{itemize}
 
-\bibliographystyle{plain}
-\bibliography{references}
+% \bibliographystyle{plain}
+% \bibliography{references}
 
 \end{document}
